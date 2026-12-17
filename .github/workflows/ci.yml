@@ -13,40 +13,44 @@ permissions:
   contents: read
   id-token: write
 
+concurrency:
+  group: flask-production-deployment
+  cancel-in-progress: false
+
 jobs:
   test-build-scan-push:
-    name: Test, Build, Scan and Push
+    name: Test, Build, Scan, Push and Deploy
     runs-on: ubuntu-latest
 
     steps:
+      # 1. Checkout source code
       - name: Checkout Repository
         uses: actions/checkout@v7
 
+      # 2. Setup Python
       - name: Set Up Python
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
+      # 3. Install dependencies
       - name: Install Dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      # 4. Run automated tests
       - name: Run Pytest
         run: python -m pytest -v
 
-      - name: Login to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
+      # 5. Build Docker image
       - name: Build Docker Image
         env:
           IMAGE_TAG: ${{ github.sha }}
         run: |
           docker build --pull -t flask-cicd-app:$IMAGE_TAG .
 
+      # 6. Scan Docker image using Trivy
       - name: Run Trivy Vulnerability Scanner
         uses: aquasecurity/trivy-action@v0.36.0
         with:
@@ -58,6 +62,7 @@ jobs:
           ignore-unfixed: true
           exit-code: '1'
 
+      # 7. Authenticate to AWS using GitHub OIDC
       - name: Configure AWS Credentials using OIDC
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: aws-actions/configure-aws-credentials@v4
@@ -65,11 +70,13 @@ jobs:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ap-south-1
 
+      # 8. Login to Amazon ECR
       - name: Login to Amazon ECR
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
+      # 9. Tag image for ECR
       - name: Tag Docker Image for ECR
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
@@ -80,6 +87,7 @@ jobs:
           docker tag flask-cicd-app:$IMAGE_TAG \
             $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
 
+      # 10. Push image to Amazon ECR
       - name: Push Docker Image to Amazon ECR
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
@@ -88,3 +96,163 @@ jobs:
           IMAGE_TAG: ${{ github.sha }}
         run: |
           docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
+
+      # 11. Deploy to EC2 using AWS Systems Manager
+      - name: Deploy to EC2 using AWS SSM
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          IMAGE_URI: ${{ steps.login-ecr.outputs.registry }}/flask-cicd-app:${{ github.sha }}
+          AWS_REGION: ap-south-1
+          EC2_INSTANCE_ID: i-090e661bf2b964378
+        run: |
+          set -euo pipefail
+
+          # Deployment script executed on EC2
+          DEPLOY_SCRIPT=$(cat <<'EOF'
+          set -Eeuo pipefail
+
+          IMAGE_URI="${IMAGE_URI:?IMAGE_URI is required}"
+          CONTAINER_NAME="flask-cicd-container"
+          AWS_REGION="ap-south-1"
+
+          echo "Starting EC2 deployment..."
+          echo "New image: $IMAGE_URI"
+
+          # Remember the currently running image for rollback
+          PREVIOUS_IMAGE=$(docker inspect \
+            --format '{{.Config.Image}}' \
+            "$CONTAINER_NAME" 2>/dev/null || true)
+
+          # Authenticate EC2 with Amazon ECR
+          aws ecr get-login-password --region "$AWS_REGION" \
+            | docker login \
+              --username AWS \
+              --password-stdin \
+              629068384229.dkr.ecr.ap-south-1.amazonaws.com
+
+          # Download the new image
+          docker pull "$IMAGE_URI"
+
+          # Rollback function
+          rollback() {
+            echo "Deployment failed. Starting rollback..."
+
+            docker rm -f "$CONTAINER_NAME" 2>/dev/null || true
+
+            if [ -z "$PREVIOUS_IMAGE" ]; then
+              echo "No previous image available for rollback."
+              return 1
+            fi
+
+            docker run -d \
+              --name "$CONTAINER_NAME" \
+              --restart unless-stopped \
+              -p 127.0.0.1:5000:5000 \
+              "$PREVIOUS_IMAGE"
+
+            for attempt in $(seq 1 15); do
+              if curl -fsS http://127.0.0.1:5000/health; then
+                echo "Rollback successful."
+                return 0
+              fi
+              sleep 2
+            done
+
+            echo "Rollback health check failed."
+            return 1
+          }
+
+          # Stop the previous container
+          docker rm -f "$CONTAINER_NAME" 2>/dev/null || true
+
+          # Start the new container
+          if ! docker run -d \
+            --name "$CONTAINER_NAME" \
+            --restart unless-stopped \
+            -p 127.0.0.1:5000:5000 \
+            "$IMAGE_URI"; then
+
+            rollback
+            exit 1
+          fi
+
+          # Verify application health
+          HEALTHY=0
+
+          for attempt in $(seq 1 15); do
+            if curl -fsS http://127.0.0.1:5000/health; then
+              HEALTHY=1
+              break
+            fi
+
+            echo "Waiting for application health... attempt $attempt"
+            sleep 2
+          done
+
+          # Roll back if health check fails
+          if [ "$HEALTHY" -ne 1 ]; then
+            docker logs "$CONTAINER_NAME" || true
+            rollback
+            exit 1
+          fi
+
+          echo "Deployment successful!"
+          echo "Application is healthy."
+          EOF
+          )
+
+          # Encode the deployment script for SSM
+          DEPLOY_B64=$(printf '%s' "$DEPLOY_SCRIPT" | base64 -w 0)
+
+          # Prepare SSM command parameters safely
+          REMOTE_COMMAND="printf '%s' '${DEPLOY_B64}' | base64 -d | env IMAGE_URI='${IMAGE_URI}' bash"
+
+          PARAMETERS=$(jq -n \
+            --arg command "$REMOTE_COMMAND" \
+            '{commands: [$command]}')
+
+          echo "Sending deployment command to EC2..."
+
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "$EC2_INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --comment "GitHub Actions deployment: $GITHUB_SHA" \
+            --parameters "$PARAMETERS" \
+            --timeout-seconds 600 \
+            --query "Command.CommandId" \
+            --output text)
+
+          echo "SSM Command ID: $COMMAND_ID"
+
+          # Wait for deployment result
+          for attempt in $(seq 1 60); do
+
+            INVOCATION=$(aws ssm get-command-invocation \
+              --command-id "$COMMAND_ID" \
+              --instance-id "$EC2_INSTANCE_ID" \
+              --region "$AWS_REGION" 2>/dev/null || true)
+
+            STATUS=$(echo "$INVOCATION" | jq -r '.Status // "Pending"')
+
+            echo "Deployment status: $STATUS"
+
+            if [ "$STATUS" = "Success" ]; then
+              echo "$INVOCATION" | jq -r '.StandardOutputContent'
+              echo "EC2 deployment completed successfully."
+              exit 0
+            fi
+
+            case "$STATUS" in
+              Failed|Cancelled|TimedOut|Cancelling)
+                echo "$INVOCATION" | jq -r '.StandardOutputContent // ""'
+                echo "$INVOCATION" | jq -r '.StandardErrorContent // ""'
+                echo "EC2 deployment failed."
+                exit 1
+                ;;
+            esac
+
+            sleep 5
+          done
+
+          echo "Timed out waiting for EC2 deployment."
+          exit 1

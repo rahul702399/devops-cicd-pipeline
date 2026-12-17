@@ -1,0 +1,1 @@
+"message": "🚀 Version 2.0 - Successfully deployed through automated CI/CD pipeline on AWS EC2!"

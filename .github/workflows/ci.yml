@@ -1,5 +1,5 @@
 
-name: Flask CI Pipeline
+name: Flask CI/CD Pipeline
 
 on:
   push:
@@ -11,10 +11,11 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
-  test-and-scan:
-    name: Test, Build and Scan
+  test-build-scan-push:
+    name: Test, Scan and Push to AWS ECR
     runs-on: ubuntu-latest
 
     steps:
@@ -35,23 +36,40 @@ jobs:
         run: |
           python -m pytest -v
 
-      - name: Login to Docker Hub
-        uses: docker/login-action@v3
+      - name: Configure AWS Credentials using OIDC
+        uses: aws-actions/configure-aws-credentials@v4
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
 
       - name: Build Docker Image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          ECR_REPOSITORY: flask-cicd-app
+          IMAGE_TAG: ${{ github.sha }}
         run: |
-          docker build --pull -t flask-cicd-app:${{ github.sha }} .
+          docker build --pull \
+            -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG .
 
       - name: Run Trivy Vulnerability Scanner
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           version: v0.77.0
           scan-type: image
-          image-ref: flask-cicd-app:${{ github.sha }}
+          image-ref: ${{ steps.login-ecr.outputs.registry }}/flask-cicd-app:${{ github.sha }}
           format: table
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: '1'
+
+      - name: Push Docker Image to Amazon ECR
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          ECR_REPOSITORY: flask-cicd-app
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG

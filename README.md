@@ -1,54 +1,527 @@
+# 🚀 Automated DevOps CI/CD Pipeline with AWS, Docker & GitHub Actions
 
-# Automated CI/CD Pipeline for Flask Application
+**A Flask application deployed through an automated CI/CD pipeline using GitHub Actions, Docker, AWS ECR, EC2, Systems Manager, and NGINX.**
 
-## Project Overview
+This project demonstrates how to automate application testing, Docker image building, security scanning, image publishing, and deployment to an AWS EC2 instance.
 
-This project demonstrates an automated CI/CD pipeline for deploying a containerized Python Flask application.
+<p align="center">
+  <img src="screenshots/live-application.png" alt="Live Flask Application" width="850">
+</p>
 
-## Technologies Used
+## 🌐 Live Application
 
-- Python
-- Flask
-- Git and GitHub
-- Docker
-- GitHub Actions
-- AWS (ECR and EC2)
-- Linux
+| Resource | Link |
+|---|---|
+| Live Application | [Open Application](http://3.108.215.188/) |
+| Health Check | [Check Application Health](http://3.108.215.188/health) |
+| Version Endpoint | [Check Application Version](http://3.108.215.188/version) |
+| GitHub Repository | [View Source Code](https://github.com/rahul702399/devops-cicd-pipeline) |
 
-## Application Features
+**Application Status:** Successfully deployed and health-checked on AWS EC2.
 
-- Flask web application
-- Health check endpoint
-- Version endpoint
-- Automated application tests using Pytest
+> Note: The live URL uses the EC2 public IP address. If the instance is stopped and restarted, the IP may change unless an Elastic IP is configured.
 
-## Project Structure
+---
+
+## 📌 Project Overview
+
+The main objective of this project is to build an automated CI/CD pipeline that deploys a Python Flask application to AWS EC2 whenever code is pushed to the GitHub `main` branch.
+
+The pipeline reduces manual deployment work by automating the complete process:
+
+- Source code management using Git and GitHub.
+- Automated testing using Pytest.
+- Docker image creation.
+- Container vulnerability scanning using Trivy.
+- Secure AWS authentication using GitHub OIDC.
+- Docker image publishing to Amazon ECR.
+- Remote EC2 deployment using AWS Systems Manager.
+- Application health verification.
+- Rollback attempt if the new deployment fails its health check.
+- Public application access through NGINX.
+
+## 🏗️ System Architecture
+
+```mermaid
+flowchart TD
+    A["Developer"] --> B["GitHub Repository"]
+    B --> C["GitHub Actions"]
+    C --> D["Install Python Dependencies"]
+    D --> E["Run Pytest"]
+    E --> F["Build Docker Image"]
+    F --> G["Trivy Security Scan"]
+    G --> H["GitHub OIDC Authentication"]
+    H --> I["Amazon ECR"]
+    I --> J["AWS Systems Manager"]
+    J --> K["Amazon EC2"]
+    K --> L["Pull New Docker Image"]
+    L --> M["Run Flask Container"]
+    M --> N["Application Health Check"]
+    N --> O["NGINX Reverse Proxy"]
+    O --> P["Public Application"]
+```
+
+### How the Architecture Works
+
+1. A developer pushes code to the GitHub repository.
+2. GitHub Actions automatically starts the CI/CD workflow.
+3. Python dependencies are installed.
+4. Pytest executes the automated test suite.
+5. Docker builds the application image.
+6. Trivy scans the image for HIGH and CRITICAL vulnerabilities according to the configured policy.
+7. GitHub Actions authenticates with AWS using OIDC.
+8. The Docker image is tagged and pushed to Amazon ECR.
+9. AWS Systems Manager sends deployment commands to EC2.
+10. EC2 pulls the new image from ECR.
+11. The previous application container is replaced.
+12. The deployment script checks the application's health endpoint.
+13. If the new deployment fails its health check, the script attempts to restore the previous image.
+14. NGINX forwards public HTTP requests to the Flask application.
+
+---
+
+## 🛠️ Technology Stack
+
+| Technology | Purpose |
+|---|---|
+| Python 3.12 | Backend programming |
+| Flask | Web application framework |
+| Pytest | Automated testing |
+| Docker | Application containerization |
+| Git | Version control |
+| GitHub | Source code repository |
+| GitHub Actions | CI/CD automation |
+| Trivy | Container security scanning |
+| AWS IAM | Identity and access management |
+| GitHub OIDC | Secure AWS authentication |
+| Amazon ECR | Docker image registry |
+| Amazon EC2 | Application hosting |
+| AWS Systems Manager | Remote deployment |
+| NGINX | Reverse proxy |
+| Gunicorn | Python application server |
+| Amazon Linux 2023 | EC2 operating system |
+
+---
+
+## ☁️ AWS Infrastructure
+
+The project uses AWS services to build and operate the deployment environment.
+
+| AWS Resource | Configuration |
+|---|---|
+| AWS Region | `ap-south-1` (Mumbai) |
+| EC2 Operating System | Amazon Linux 2023 |
+| ECR Repository | `flask-cicd-app` |
+| GitHub Actions IAM Role | `RahulGitHubActionsECRRole` |
+| EC2 IAM Role | `RahulEC2ECRRole` |
+| Deployment Service | AWS Systems Manager |
+
+### Amazon ECR
+
+Amazon Elastic Container Registry stores the Docker images generated by GitHub Actions.
+
+**Repository:**
+
+`flask-cicd-app`
+
+**Image URI:**
+
+`629068384229.dkr.ecr.ap-south-1.amazonaws.com/flask-cicd-app`
+
+The pipeline uses a unique image tag based on the Git commit SHA and GitHub workflow run attempt. This supports immutable image tagging and avoids collisions when a workflow is rerun.
+
+### AWS IAM and GitHub OIDC
+
+GitHub Actions needs permission to push Docker images to Amazon ECR.
+
+Instead of storing permanent AWS access keys in GitHub, this project uses OpenID Connect (OIDC).
+
+The authentication process:
+
+1. GitHub Actions requests an OIDC identity token.
+2. AWS validates the token against the configured GitHub OIDC identity provider and IAM trust policy.
+3. GitHub Actions assumes the configured IAM role.
+4. AWS provides temporary credentials.
+5. The workflow uses those credentials to access the permitted AWS resources.
+
+**GitHub Actions IAM Role:**
+
+`RahulGitHubActionsECRRole`
+
+**EC2 IAM Role:**
+
+`RahulEC2ECRRole`
+
+The EC2 role provides the permissions needed for ECR image retrieval and Systems Manager management.
+
+---
+
+## 🔄 CI/CD Workflow
+
+The GitHub Actions workflow is located at:
+
+`.github/workflows/ci.yml`
+
+It runs automatically on pushes to the `main` branch and pull requests targeting `main`.
+
+### Pipeline Stages
+
+**1. Source Code Management**
+
+GitHub stores the application code and triggers the pipeline when changes are pushed.
+
+**2. Automated Testing**
+
+Pytest executes the application's automated test cases before the image is published.
+
+**3. Docker Image Build**
+
+The Flask application and its dependencies are packaged into a Docker image.
+
+**4. Security Scanning**
+
+Trivy scans the Docker image for HIGH and CRITICAL vulnerabilities. The configured policy fails the workflow when matching findings are detected.
+
+**5. AWS Authentication**
+
+GitHub Actions assumes the AWS IAM role using OIDC.
+
+**6. Image Publishing**
+
+The Docker image is tagged and pushed to Amazon ECR.
+
+**7. Remote Deployment**
+
+AWS Systems Manager executes the deployment script on the EC2 instance.
+
+**8. Health Check and Rollback**
+
+The deployment script checks the `/health` endpoint. If the new application fails the health check, the script attempts to restore the previous image.
+
+### GitHub Actions Execution
+
+![GitHub Actions Successful Workflow](screenshots/github-actions.png)
+
+### Amazon ECR Image
+
+![Docker Image Stored in Amazon ECR](screenshots/ecr-image.png)
+
+### EC2 Deployment
+
+![Successful EC2 Deployment](screenshots/ec2-deployment.png)
+
+---
+
+## 🐳 Docker Containerization
+
+The Flask application runs inside a Docker container using Gunicorn.
+
+**Container name:**
+
+`flask-cicd-container`
+
+**Application port:** `5000`
+
+**Host binding:** `127.0.0.1:5000`
+
+The Docker container is bound to localhost on the EC2 instance. Public HTTP traffic is handled by NGINX rather than exposing the application container directly.
+
+### Running Docker Container
+
+![Healthy Docker Container on EC2](screenshots/docker-container.png)
+
+---
+
+## 🌍 NGINX Reverse Proxy
+
+NGINX is configured as a reverse proxy in front of the Flask application.
+
+### Request Flow
+
+```text
+              Internet
+                  |
+                  |
+             Port 80 (HTTP)
+                  |
+                  v
+                NGINX
+                  |
+                  |
+          127.0.0.1:5000
+                  |
+                  v
+          Docker Container
+                  |
+                  v
+              Gunicorn
+                  |
+                  v
+           Flask Application
+```
+
+NGINX receives public HTTP requests on port 80 and forwards them to the Flask application running inside Docker on port 5000.
+
+This separates public traffic handling from the application container.
+
+---
+
+## 📁 Project Structure
 
 ```text
 devops-cicd-pipeline/
+│
+├── .github/
+│   └── workflows/
+│       └── ci.yml
+│
 ├── app/
-│   └── __init__.py
+│   ├── __init__.py
+│   └── routes.py
+│
+├── tests/
+│   └── test_app.py
+│
 ├── docker/
 ├── docs/
 ├── screenshots/
-├── tests/
-│   └── test_app.py
-├── .gitignore
-├── README.md
+│   ├── github-actions.png
+│   ├── ecr-image.png
+│   ├── ec2-deployment.png
+│   ├── docker-container.png
+│   └── live-application.png
+│
+├── Dockerfile
 ├── requirements.txt
-└── run.py
+├── run.py
+└── README.md
 ```
 
-## Application Endpoints
+---
 
-| Endpoint | Purpose |
+## 💻 Run the Project Locally
+
+### Prerequisites
+
+- Python 3.12
+- Git
+- Docker Desktop or Docker Engine
+
+### 1. Clone the Repository
+
+```bash
+git clone https://github.com/rahul702399/devops-cicd-pipeline.git
+
+cd devops-cicd-pipeline
+```
+
+### 2. Create a Virtual Environment
+
+```bash
+python -m venv venv
+```
+
+Activate on Windows:
+
+```bash
+venv\Scripts\activate
+```
+
+Activate on Linux:
+
+```bash
+source venv/bin/activate
+```
+
+### 3. Install Dependencies
+
+```bash
+pip install -r requirements.txt
+```
+
+### 4. Run Automated Tests
+
+```bash
+python -m pytest -v
+```
+
+### 5. Start the Flask Application
+
+```bash
+python run.py
+```
+
+Open the application:
+
+`http://127.0.0.1:5000/`
+
+---
+
+## 🐳 Build and Run Using Docker
+
+### Build Docker Image
+
+```bash
+docker build -t flask-cicd-app:local .
+```
+
+### Run Docker Container
+
+```bash
+docker run -d \
+  --name flask-cicd-container \
+  -p 5000:5000 \
+  flask-cicd-app:local
+```
+
+### Check Running Containers
+
+```bash
+docker ps
+```
+
+### Test Application
+
+```bash
+curl http://localhost:5000/
+curl http://localhost:5000/health
+curl http://localhost:5000/version
+```
+
+---
+
+## 🧪 Application Endpoints
+
+| Endpoint | Description |
 |---|---|
-| `/` | Application information |
-| `/health` | Health check |
+| `/` | Application homepage |
+| `/health` | Application health status |
 | `/version` | Application version |
 
-## Project Status
+The health endpoint is used by the deployment process to verify that the newly deployed application is responding.
 
-Initial Flask application and automated tests are implemented.
+---
 
-Further stages will integrate Docker, GitHub Actions, AWS ECR, EC2 deployment, and security scanning.
+## 🔐 Security Practices
+
+This project implements several security practices:
+
+- GitHub OIDC authentication instead of permanent AWS access keys.
+- IAM roles for controlled AWS access.
+- Trivy vulnerability scanning for Docker images.
+- Unique Docker image tags for deployment attempts.
+- Application container bound to localhost.
+- NGINX used as the public reverse proxy.
+- Health checks before deployment is considered successful.
+
+**Security note:** A passing Trivy scan means the configured scan policy did not find matching blocking vulnerabilities. It does not guarantee that the image contains zero vulnerabilities.
+
+---
+
+## 🧠 Challenges Faced and Solutions
+
+### 1. AWS Authentication from GitHub Actions
+
+**Challenge:** GitHub Actions needed secure access to AWS resources.
+
+**Solution:** Configured GitHub OIDC and an IAM role to provide temporary AWS credentials.
+
+### 2. Immutable ECR Image Tags
+
+**Challenge:** Re-running a workflow with an existing immutable ECR tag caused the image push to fail.
+
+**Solution:** Added the GitHub workflow run attempt to the Git commit SHA to generate a unique tag for each attempt.
+
+### 3. Automated EC2 Deployment
+
+**Challenge:** The pipeline needed to deploy the Docker image without manually connecting to EC2.
+
+**Solution:** Used AWS Systems Manager to execute deployment commands remotely.
+
+### 4. Application Health Verification
+
+**Challenge:** A running Docker container does not always mean the application is responding correctly.
+
+**Solution:** Implemented an HTTP health-check loop and rollback logic in the deployment script.
+
+### 5. Public Application Access
+
+**Challenge:** The Flask container was bound to localhost and could not be accessed directly from the internet.
+
+**Solution:** Configured NGINX as a reverse proxy and exposed HTTP traffic through port 80.
+
+---
+
+## 🎯 DevOps Interview Questions and Answers
+
+**Q1. What is CI/CD?**
+
+CI stands for Continuous Integration, where code changes are automatically built and tested. CD stands for Continuous Delivery or Continuous Deployment, where validated code is prepared for or automatically released to an environment.
+
+**Q2. Why did you use Docker?**
+
+Docker packages the application and its dependencies into a portable container, reducing environment-related inconsistencies.
+
+**Q3. What is Amazon ECR?**
+
+Amazon Elastic Container Registry is a managed container registry used to store and manage Docker images.
+
+**Q4. Why did you use GitHub OIDC?**
+
+OIDC allows GitHub Actions to obtain temporary AWS credentials through an IAM role, avoiding permanent AWS access keys in GitHub.
+
+**Q5. What is AWS Systems Manager?**
+
+AWS Systems Manager provides remote management capabilities. In this project, it executes deployment commands on the EC2 instance without requiring GitHub Actions to connect through SSH.
+
+**Q6. What is Trivy?**
+
+Trivy is a security scanner that detects vulnerabilities in container images and other software artifacts.
+
+**Q7. Why did you use NGINX?**
+
+NGINX acts as a reverse proxy, accepting public HTTP requests and forwarding them to the Flask application running inside Docker.
+
+**Q8. How does your rollback mechanism work?**
+
+The deployment script retains the previous image reference. If the new container fails its health check, the script attempts to restore the previous image.
+
+**Q9. Why are health checks important?**
+
+Health checks verify that the application is actually responding instead of relying only on whether the container is running.
+
+**Q10. Explain your complete CI/CD pipeline.**
+
+When I push code to GitHub, GitHub Actions automatically runs the tests, builds the Docker image, scans it with Trivy, authenticates with AWS using OIDC, and pushes the image to ECR. AWS Systems Manager then deploys the image to EC2. The deployment script checks application health, and NGINX makes the application publicly accessible.
+
+---
+
+## 🚀 Future Enhancements
+
+- Infrastructure as Code using Terraform.
+- Kubernetes deployment using Amazon EKS.
+- GitOps deployment using Argo CD.
+- Monitoring with Prometheus and Grafana.
+- Centralized logging.
+- HTTPS using a custom domain and SSL certificate.
+- Automated integration testing.
+- Blue-green deployment strategy.
+
+---
+
+## 👨‍💻 Author
+
+**Rahul Saini**
+
+B.Tech – Computer Science Engineering  
+Arya College of Engineering, Jaipur
+
+- GitHub: [rahul702399](https://github.com/rahul702399)
+- LinkedIn: [Rahul Saini](https://www.linkedin.com/in/rahul-saini-91ba0a339/)
+- Portfolio: [Visit Portfolio](https://rahulsaini1.netlify.app/)
+
+---
+
+⭐ If you find this project useful, consider giving the repository a star.
+
+**Built to demonstrate practical DevOps, AWS, Docker, CI/CD automation, and cloud deployment skills.**
